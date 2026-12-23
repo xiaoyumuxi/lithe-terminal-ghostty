@@ -41,9 +41,9 @@ Lithe 桌面版的第三方终端插件，终端核心是 [libghostty-vt](https:
 printf '\e_Ga=T,f=100,t=f;%s\e\\\n' "$(printf %s "$PWD/图片.png" | base64)"
 ```
 
-- 有些程序只看环境变量判断终端，而 Lithe 设置的是 `TERM_PROGRAM=Lithe`。例如 omp 因此只画占位框。
-  插件改不了这个变量，可以在 `~/.zshrc` 里加一行：`[[ $TERM_PROGRAM == Lithe ]] && export TERM_PROGRAM=ghostty`（Lithe 里的其他终端插件也会受影响）。
-  直接询问终端名称的程序得到的回答是 `ghostty`。
+- 终端里的程序会把它认作 Ghostty：直接询问名称得到 `ghostty`，环境变量是 `TERM_PROGRAM=ghostty`。omp 等只看环境变量的程序也因此会显示图片。
+  环境变量这一项需要 0.8.39 之后的 Lithe。0.8.39 及更早版本固定为 `TERM_PROGRAM=Lithe`，可以在 `~/.zshrc` 里加一行：
+  `[[ $TERM_PROGRAM == Lithe ]] && export TERM_PROGRAM=ghostty`（Lithe 里的其他终端插件也会受影响）。
 - 和 Ghostty 一样，终端里的程序可以让终端读取本机图片文件来显示。插件只放行普通文件，管道和设备会被拒绝，以免卡住 Lithe。
 - 单张图片未压缩超过约 15 MB 时，会先缩小再显示。
 

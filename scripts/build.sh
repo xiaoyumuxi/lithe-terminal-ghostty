@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 vt_version=1.1.0
 vt_sha=b5f38b438b152a9814ecb17b97b8303e61a56533613034f4486af4395def236a
 viva_sha=2d2aecb2bae0d71a8657feda4a51298832290fc41cacc7e893e793ed0fddfd13
-abi_sha=9ef9081e7f177a70d745e58346d65094adcd7b514d89ab2f96c4e235297b16a5
+abi_sha=64fd1cf080817bc9a18100156213ef55e61980c9b967f6c4f93581b2f66305c3
 
 check() { # file, SHA-256
     [[ $(shasum -a 256 "$1" | cut -d' ' -f1) == "$2" ]] || { echo "SHA-256 mismatch: $1" >&2; exit 1; }
