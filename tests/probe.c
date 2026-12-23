@@ -237,7 +237,8 @@ int main(int argc, char **argv) {
     CHECK(term.pump(instance, LITHE_TERM_READABLE, 1000) == LITHE_TERM_GONE);
     LitheViewportV1 view = {sizeof view, 828, 544, 1, 1, 828, 544, 1, 1, 100, 50}; // 80 x 24 cells
     CHECK(term.viewport(instance, &view) == LITHE_TERM_OK && resizes == 1);
-    CHECK(term.start(instance, (const uint8_t *)"{}", 2) == LITHE_TERM_OK && strstr(events, "ready"));
+    CHECK(term.start(instance, (const uint8_t *)"{}", 2) == LITHE_TERM_OK);
+    CHECK(!strcmp(events, "{\"event\":\"ready\",\"program\":\"ghostty\",\"programVersion\":\"1.1.0\"}"));
     expect("");
     render();
     CHECK(layer_count == 1 && grids == 1 && !strncmp(shown, "saved\nlast\n", 11));

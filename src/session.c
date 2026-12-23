@@ -295,7 +295,8 @@ static GhosttyString on_version(GhosttyTerminal term, void *user) {
 }
 
 int32_t session_start(Session *s) {
-    static const char ready[] = "{\"event\":\"ready\"}";
+    // The desktop puts the name into the environment of the shell, where most programs look for it.
+    static const char ready[] = "{\"event\":\"ready\",\"program\":\"ghostty\",\"programVersion\":\"" GHOSTTY_VT_VERSION "\"}";
     if (s->started || s->closing) return LITHE_TERM_INVALID;
     s->started = true;
     // Nothing shown before the start may be answered.

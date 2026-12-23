@@ -64,11 +64,15 @@ func TestGhosttyInstalled(t *testing.T) {
 			}
 		}
 	}()
+	var events []string // emitted from Start and Pump, on this thread
 	all := []string{"interactive", "hiddenStart", "retainedText", "clear", "copy"}
 	granted := nativeplugin.TerminalInteractive | nativeplugin.TerminalHiddenStart | nativeplugin.TerminalRetainedText |
 		nativeplugin.TerminalClear | nativeplugin.TerminalCopy
 	o := TerminalProviderOptions{Authority: "local", Wake: func() {}, Go: func(work func()) { work() },
-		Emit:            func(json.RawMessage) nativeplugin.TerminalStatus { return nativeplugin.TerminalOK },
+		Emit: func(event json.RawMessage) nativeplugin.TerminalStatus {
+			events = append(events, string(event))
+			return nativeplugin.TerminalOK
+		},
 		GrantedFeatures: granted, RequiredFeatures: all,
 		Stream: &nativeplugin.TerminalStream{
 			Read: func(dst []byte) (int, nativeplugin.TerminalStatus) {
@@ -110,6 +114,10 @@ func TestGhosttyInstalled(t *testing.T) {
 	defer func() { check(term.Close()) }()
 	check(term.Viewport(nativeplugin.TerminalViewport{Width: 1028, Height: 656, WidthPX: 1028, HeightPX: 656, Scale: 1, Visible: true, Focused: true}))
 	check(term.Start(nil))
+	// The desktop reads the name from here before it starts a shell.
+	if len(events) != 1 || !strings.Contains(events[0], `"program":"ghostty","programVersion":"`) {
+		t.Fatalf("start emitted %q", events)
+	}
 	wait := func(want string) string {
 		t.Helper()
 		for end := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
