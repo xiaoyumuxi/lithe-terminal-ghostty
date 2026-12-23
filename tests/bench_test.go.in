@@ -1,0 +1,245 @@
+// Measures one terminal plugin as Lithe drives it: at most 2 ms of reading, then a frame. See tests/bench.sh.
+package nativeplugin
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	pictures "image"
+	"image/color"
+	"image/png"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"runtime"
+	"runtime/debug"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/headless"
+	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/desktop"
+)
+
+func TestBench(t *testing.T) {
+	root := os.Getenv("BENCH_PACKAGE")
+	if root == "" {
+		t.Skip("run tests/bench.sh")
+	}
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	report := func(name string, value float64) { fmt.Printf("RESULT|%s|%s|%.4f\n", os.Getenv("BENCH_NAME"), name, value) }
+	ms := func(d time.Duration) float64 { return float64(d) / 1e6 }
+	data, err := os.ReadFile(filepath.Join(root, "plugin.json"))
+	check(err)
+	var manifest struct {
+		ID string
+		UI struct {
+			TerminalProviders []struct {
+				ID         string
+				NativeView struct{ Library, SHA256 string }
+				Variants   []struct{ ID, Session, Surface string }
+			}
+		}
+	}
+	check(json.Unmarshal(data, &manifest))
+	p := manifest.UI.TerminalProviders[0]
+	const cols, rows = 120, 40
+	fill := func(size int, line func(i int) string) []byte {
+		var b bytes.Buffer
+		for i := 1; b.Len() < size; i++ {
+			b.WriteString(line(i))
+		}
+		return b.Bytes()
+	}
+	long := strings.Repeat("The quick brown fox jumps over the lazy dog. ", 3)[:100] + "\r\n"
+	redraw := func(i int) string {
+		var b strings.Builder
+		b.WriteString("\x1b[H")
+		for row := 1; row <= rows; row++ {
+			fmt.Fprintf(&b, "\x1b[%d;1H\x1b[7m %6d \x1b[0m\x1b[K some text on this row \x1b[3%dmcolor\x1b[0m \x1b[1mbold\x1b[0m", row, i, i%8)
+		}
+		return b.String()
+	}
+	loads := []struct {
+		name string
+		data []byte
+	}{
+		{"seq", fill(1, func(int) string {
+			var b strings.Builder
+			for i := 1; i <= 1000000; i++ {
+				fmt.Fprintf(&b, "%d\r\n", i)
+			}
+			return b.String()
+		})},
+		{"text", fill(8<<20, func(int) string { return long })},
+		{"color", fill(8<<20, func(int) string {
+			return "\x1b[01;34mdirectory\x1b[0m  \x1b[01;32mexecutable\x1b[0m  plain.txt  \x1b[38;5;208marchive.tar.gz\x1b[0m  \x1b[48;2;10;20;30mhighlight\x1b[0m\r\n"
+		})},
+		{"cjk", fill(8<<20, func(int) string { return strings.Repeat("中文输出和 mixed English 文字，", 4) + "\r\n" })},
+		{"redraw", fill(8<<20, redraw)},
+	}
+	picture := pictures.NewRGBA(pictures.Rect(0, 0, 1920, 1080))
+	noise := rand.New(rand.NewSource(1))
+	for y := range 1080 {
+		for x := range 1920 {
+			n := uint8(noise.Intn(24))
+			picture.SetRGBA(x, y, color.RGBA{200 + n, 20 + n/2, uint8(x/8) / 2, 255})
+		}
+	}
+	var encoded bytes.Buffer
+	check(png.Encode(&encoded, picture))
+	var send strings.Builder
+	for text, first := base64.StdEncoding.EncodeToString(encoded.Bytes()), true; text != ""; first = false {
+		n := min(4096, len(text))
+		more := 1
+		if n == len(text) {
+			more = 0
+		}
+		if first {
+			fmt.Fprintf(&send, "\x1b_Ga=T,f=100,q=2,c=100,r=30,m=%d;%s\x1b\\", more, text[:n])
+		} else {
+			fmt.Fprintf(&send, "\x1b_Gm=%d;%s\x1b\\", more, text[:n])
+		}
+		text = text[n:]
+	}
+
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	settle := func() float64 {
+		debug.FreeOSMemory()
+		time.Sleep(300 * time.Millisecond)
+		return float64(footprint()) / (1 << 20)
+	}
+	before := settle()
+	var output []byte
+	var size string
+	inv := new(app.Invalidator)
+	features := TerminalInteractive | TerminalHiddenStart | TerminalClear | TerminalRetainedText | TerminalCopy
+	began := time.Now()
+	term, err := OpenTerminal(t.Context(), TerminalOptions{
+		Package: root, PluginID: manifest.ID, Library: p.NativeView.Library, SHA256: p.NativeView.SHA256,
+		Selection:        TerminalSelection{Provider: p.ID, Variant: p.Variants[0].ID, Session: p.Variants[0].Session, Surface: p.Variants[0].Surface},
+		SelectedFeatures: features, RequiredFeatures: features, GrantedFeatures: features,
+		Wake: inv.Invalidate, Emit: func(json.RawMessage) TerminalStatus { return TerminalOK },
+		Stream: &TerminalStream{
+			Read: func(dst []byte) (int, TerminalStatus) {
+				if len(output) == 0 {
+					return 0, TerminalLater
+				}
+				n := copy(dst, output)
+				output = output[n:]
+				return n, TerminalOK
+			},
+			Write:  func(b []byte) (int, TerminalStatus) { return len(b), TerminalOK },
+			Resize: func(c, r, _, _ uint32) TerminalStatus { size = fmt.Sprintf("%dx%d", c, r); return TerminalOK },
+		},
+	})
+	check(err)
+	check(term.Mount())
+	const width, height = cols*8 + 28, rows*20 + 16
+	theme := ui.DarkTheme()
+	var drawErr error
+	page := ui.NewPage(ui.PageConfig{Theme: &theme, View: func() {
+		ui.Column().FillWidth().Grow(1).Shrink(1).MinHeight(0).Children(func() {
+			if drawErr == nil {
+				drawErr = term.View()
+			}
+		})
+	}})
+	check(term.Configure(json.RawMessage(`{"colors":{"background":"#1c1d20","solid":"#1c1d20","foreground":"#dfe1e5","cursor":"#3871e1","selection":"#3871e170"},
+		"font":{"face":0,"size":13,"cellWidth":8,"cellHeight":20,"ligatures":false},"scrollback":10000}`)))
+	check(term.Viewport(TerminalViewport{Width: width, Height: height, WidthPX: width * 2, HeightPX: height * 2, Scale: 2, Visible: true, Focused: true}))
+	check(term.Start(nil))
+	report("open ms", ms(time.Since(began)))
+	if size != "120x40" {
+		t.Fatalf("the terminal has %s cells", size)
+	}
+	s, err := headless.Open(desktop.Configure(page, app.Config{Width: width, Height: height, Invalidator: inv}), nil, headless.Options{})
+	check(err)
+	defer s.Close()
+	defer func() { check(term.Close()) }()
+	frame := func() time.Duration {
+		began := time.Now()
+		inv.Invalidate()
+		check(s.Frame())
+		check(drawErr)
+		return time.Since(began)
+	}
+	frame()
+	drained := func(name string) {
+		t.Helper()
+		output = []byte("\x1b[0m\r\nend-of-" + name + "\r\n")
+		for range 3 {
+			check(term.Pump(TerminalReadable, 100000))
+		}
+		text, err := term.Snapshot(4096)
+		check(err)
+		if !strings.Contains(text, "end-of-"+name) {
+			t.Fatalf("%s is not finished: %q", name, text)
+		}
+	}
+	for _, load := range loads {
+		size := float64(len(load.data)) / 1e6
+		// Reading alone.
+		output = load.data
+		began := time.Now()
+		for len(output) > 0 {
+			check(term.Pump(TerminalReadable, 2000))
+		}
+		drained(load.name)
+		report(load.name+" MB/s", size/time.Since(began).Seconds())
+		// Reading and drawing in turn.
+		output = load.data
+		var frames, turns []time.Duration
+		for len(output) > 0 {
+			began := time.Now()
+			check(term.Pump(TerminalReadable, 2000))
+			frames = append(frames, frame())
+			turns = append(turns, time.Since(began))
+		}
+		drained(load.name)
+		slices.Sort(frames)
+		slices.Sort(turns)
+		report(load.name+" frame ms", ms(frames[len(frames)/2]))
+		report(load.name+" slow frame ms", ms(frames[len(frames)*99/100]))
+		report(load.name+" turns", float64(len(turns)))
+	}
+	output = fill(3<<20, func(i int) string { return fmt.Sprintf("%06d ", i) + long })
+	for len(output) > 0 {
+		check(term.Pump(TerminalReadable, 2000))
+	}
+	frame()
+	time.Sleep(time.Second)
+	report("memory MB", settle()-before)
+
+	output = []byte("\x1b[2J\x1b[H" + send.String())
+	began = time.Now()
+	for {
+		check(term.Pump(TerminalReadable|TerminalTick, 2000))
+		if frame(); len(output) == 0 {
+			shown, err := s.Image()
+			check(err)
+			c := shown.RGBAAt(shown.Bounds().Dx()/3, shown.Bounds().Dy()/3)
+			if c.R > 180 && c.G < 60 {
+				break
+			}
+		}
+		if time.Since(began) > 3*time.Second { // some answer OK and draw nothing
+			began = time.Time{}
+			break
+		}
+	}
+	if !began.IsZero() {
+		report("picture ms", ms(time.Since(began)))
+	}
+	runtime.KeepAlive(loads) // the garbage of the measurement must not count as memory given back
+}

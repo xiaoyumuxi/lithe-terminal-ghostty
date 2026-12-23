@@ -47,6 +47,32 @@ printf '\e_Ga=T,f=100,t=f;%s\e\\\n' "$(printf %s "$PWD/图片.png" | base64)"
 - 和 Ghostty 一样，终端里的程序可以让终端读取本机图片文件来显示。插件只放行普通文件，管道和设备会被拒绝，以免卡住 Lithe。
 - 单张图片未压缩超过约 15 MB 时，会先缩小再显示。
 
+## 和 Motty 对比
+
+Motty 是 Lithe 自带的终端。下面是两个成品库在同一台机器上的实测：Motty 0.1.0 与本插件 0.1.1，Apple M4，Lithe 0.8.39 的加载器，
+终端 120×40，回滚 10000 行。数字是 7 轮的中位数，两个插件各开独立进程、交替运行。
+
+| 项目 | Motty 0.1.0 | Ghostty 0.1.1 |
+| --- | ---: | ---: |
+| 解析 `seq 1 1000000` | 106 MB/s | **155 MB/s** |
+| 解析纯文本日志 | 455 MB/s | **1022 MB/s** |
+| 解析彩色日志 | 241 MB/s | **352 MB/s** |
+| 解析中文 | 262 MB/s | **477 MB/s** |
+| 整屏重绘（类似 vim、htop） | 251 MB/s | 248 MB/s |
+| 画一帧（中位数，各场景） | 0.03–0.16 ms | 0.04–0.17 ms |
+| 回滚写满后增加的内存 | 39 MB | **19 MB** |
+| Kitty 图片（1920×1080 PNG，从收到数据到显示） | 不显示 | **122 ms** |
+| 单击移动光标、关闭自动换行 | **支持** | 不支持 |
+
+- **日常使用很难感觉到速度差别。** Lithe 每一帧只让插件解析一小段输出，两者处理同样的内容用的帧数相同。明显的区别是图片和内存。
+- “画一帧”只算 CPU 准备画面的时间，不含显卡绘制。打开终端的耗时波动太大，没有列出。
+- 测试由本插件的维护者编写，可以自己复现：
+
+```sh
+LITHE_DIR=/path/to/Lithe-IDEA LITHE_REV=desktop-v0.8.39 tests/bench.sh \
+    "Motty=$HOME/Library/Application Support/Lithe Desktop/plugins/dev.lithe.terminal/0.1.0" Ghostty=dist/package
+```
+
 ## 构建和测试
 
 只需要 Xcode 命令行工具。脚本会下载固定版本的 libghostty-vt 并核对 SHA-256。
