@@ -1,0 +1,272 @@
+// Works the plugin's page in the Settings window through the desktop's own loader and Viva.
+package nativeplugin
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/headless"
+	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/desktop"
+)
+
+const settingsConfig = `{
+ "font":{"family":"","size":13,"weight":400,"lineSpacing":0,"ligatures":true},"fontsLoaded":true,
+ "fontFamilies":["","JetBrains Mono","Menlo","Monaco"],"fontPage":0,"fontPages":2,
+ "fontAutoLabel":"自动（JetBrains Mono）","fontMissingLabel":"","fontSpacingAutoLabel":"自动（1.2）",
+ "title":"终端","badge":"Ghostty","dark":true,
+ "colors":{"text":[223,225,229,255],"muted":[140,144,153,255],"card":[43,45,48,255],"line":[67,69,74,255],"accent":[56,113,225,255]},
+ "labels":{"fontTitle":"字体","fontHelp":"改动对已打开的终端立即生效。自动选字体时，macOS 优先使用可用的 Nerd Font，其次使用内置等宽字体，最后使用系统等宽字体。自动行距让相邻行紧贴。",
+  "fontFamily":"字体名称","fontSize":"字体大小","fontWeight":"字重","fontWeightHelp":"没有对应字重的字体使用最接近的字重。","fontSpacing":"行距",
+  "fontLigatures":"字体连字","fontLigaturesHelp":"将 -> 等字符组合显示为连字。","fontNext":"下一页字体","fontPrevious":"上一页字体",
+  "defaultShellTitle":"默认 Shell","defaultShellHelp":"新建终端使用的 Shell。","defaultShellLabel":"默认 Shell","behaviorTitle":"行为",
+  "shellIntegration":"Shell 集成","shellIntegrationHelp":"让 Shell 向 Lithe 报告提示符、命令和当前文件夹。","clickMove":"单击移动光标","wordWrap":"自动换行",
+  "optionAsMeta":"Option 键当作 Meta 键","optionAsMetaHelp":"Option 加字母发送 Esc 加该字母。",
+  "scrollbackTitle":"回滚行数","scrollbackHelp":"新建终端在屏幕上方保留的历史行数（100–50000）。","scrollbackLines":"保留行数","scrollbackLess":"减少行数","scrollbackMore":"增加行数","scrollbackDefault":"恢复默认",
+  "cursorTitle":"光标","cursorHelp":"程序没有指定光标形状时终端使用的形状，以及竖线和下划线光标的粗细。","cursorShape":"形状","cursorShapeBlock":"方块","cursorShapeBar":"竖线","cursorShapeUnderline":"下划线",
+  "cursorThickness":"粗细","cursorThin":"细","cursorNormal":"标准","cursorThick":"粗"},
+ "shellsLoaded":true,"shells":[{"path":"/bin/zsh","label":"zsh"},{"path":"/bin/bash","label":"bash"}],"shellAutoLabel":"自动（zsh）","shellMissingLabel":"","shell":"",
+ "behavior":{"disableWordWrap":true,"disableClickMove":true},"optionAsMetaOffered":true,"ctrlVOffered":false,
+ "scrollback":{"value":10000,"min":100,"max":50000,"default":10000,"step":1000},"cursor":{"shape":"","thickness":""}}`
+
+func TestSettings(t *testing.T) {
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := os.Getenv("GHOSTTY_PACKAGE")
+	data, err := os.ReadFile(filepath.Join(root, "plugin.json"))
+	check(err)
+	var manifest struct {
+		ID string
+		UI struct {
+			TerminalProviders []struct{ NativeView struct{ Library, SHA256 string } }
+		}
+	}
+	check(json.Unmarshal(data, &manifest))
+	view := manifest.UI.TerminalProviders[0].NativeView
+	var config map[string]any
+	check(json.Unmarshal([]byte(settingsConfig), &config))
+	inv := new(app.Invalidator)
+	last := "null"
+	dirty := true
+	page, err := OpenTerminalSettings(t.Context(), TerminalSettingsOptions{Package: root, PluginID: manifest.ID, Library: view.Library, SHA256: view.SHA256,
+		Wake: inv.Invalidate,
+		Update: func(raw json.RawMessage) TerminalStatus { // stores it as the desktop does
+			last = string(raw)
+			var patch map[string]any
+			if json.Unmarshal(raw, &patch) != nil {
+				return TerminalInvalid
+			}
+			for key, value := range patch {
+				if key == "scrollback" {
+					config[key].(map[string]any)["value"] = value
+				} else {
+					config[key] = value
+				}
+			}
+			dirty = true
+			return TerminalOK
+		}})
+	check(err)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	defer func() { check(page.Close()) }()
+	check(page.Mount())
+	theme := ui.DarkTheme()
+	var drawErr error
+	root2 := ui.NewPage(ui.PageConfig{Theme: &theme, View: func() {
+		ui.Column().FillWidth().Grow(1).Shrink(1).MinHeight(0).Children(func() {
+			if drawErr == nil {
+				drawErr = page.View()
+			}
+		})
+	}})
+	s, err := headless.Open(desktop.Configure(root2, app.Config{Width: 640, Height: 700, Invalidator: inv}), nil, headless.Options{})
+	check(err)
+	defer s.Close()
+	frame := func() {
+		t.Helper()
+		for range 3 {
+			if dirty {
+				dirty = false
+				raw, err := json.Marshal(config)
+				check(err)
+				check(page.Configure(raw))
+			}
+			inv.Invalidate()
+			check(s.Frame())
+			check(drawErr)
+		}
+	}
+	shot := func(name string) {
+		t.Helper()
+		frame()
+		check(s.Screenshot(filepath.Join(os.Getenv("GHOSTTY_SHOTS"), "settings-"+name+".png")))
+	}
+	node := func(role gfx.Role, name string) app.AccessNode {
+		t.Helper()
+		n, ok := s.AccessByRole(role, name)
+		if !ok {
+			t.Fatalf("no %v %q in\n%s", role, name, strings.Join(s.Tree(""), "\n"))
+		}
+		return n
+	}
+	press := func(n app.AccessNode) {
+		t.Helper()
+		check(s.Click(n.Bounds.X+n.Bounds.Width/2, n.Bounds.Y+n.Bounds.Height/2))
+		check(s.Wait(400e6))
+		frame()
+	}
+	want := func(patch string) {
+		t.Helper()
+		var a, b any
+		check(json.Unmarshal([]byte(last), &a))
+		check(json.Unmarshal([]byte(patch), &b))
+		x, _ := json.Marshal(a)
+		y, _ := json.Marshal(b)
+		if string(x) != string(y) {
+			t.Errorf("sent %s, want %s", x, y)
+		}
+		last = "null"
+	}
+	shot("dark")
+	for _, hidden := range []string{"单击移动光标", "自动换行"} { // not in this plugin
+		if s.HasText(hidden) {
+			t.Errorf("the page offers %s", hidden)
+		}
+	}
+	pick := func(name, option string) {
+		t.Helper()
+		press(node(gfx.RoleCombobox, name))
+		check(s.ClickLabel(option))
+		check(s.Wait(400e6))
+		frame()
+	}
+	value := func(name, want string) {
+		t.Helper()
+		if n := node(gfx.RoleCombobox, name); n.Value != want {
+			t.Errorf("%s shows %q, want %q", name, n.Value, want)
+		}
+	}
+	const font = `{"font":{"family":%q,"size":%d,"weight":%d,"lineSpacing":%s,"ligatures":%t}}`
+	pick("字体名称", "Menlo")
+	want(fmt.Sprintf(font, "Menlo", 13, 400, "0", true))
+	value("字体名称", "Menlo")
+	pick("字体大小", "15")
+	want(fmt.Sprintf(font, "Menlo", 15, 400, "0", true))
+	pick("字重", "500")
+	want(fmt.Sprintf(font, "Menlo", 15, 500, "0", true))
+	pick("行距", "1.1")
+	want(fmt.Sprintf(font, "Menlo", 15, 500, "1.1", true))
+	value("行距", "1.1")
+	press(node(gfx.RoleSwitch, "字体连字"))
+	want(fmt.Sprintf(font, "Menlo", 15, 500, "1.1", false))
+	pick("行距", "自动（1.2）")
+	want(fmt.Sprintf(font, "Menlo", 15, 500, "0", false))
+	press(node(gfx.RoleButton, "›"))
+	want(`{"fontPage":1}`)
+	press(node(gfx.RoleButton, "‹"))
+	want(`{"fontPage":0}`)
+	pick("形状", "竖线")
+	want(`{"cursor":{"shape":"bar","thickness":""}}`)
+	pick("粗细", "粗")
+	want(`{"cursor":{"shape":"bar","thickness":"thick"}}`)
+	pick("形状", "方块")
+	want(`{"cursor":{"shape":"","thickness":"thick"}}`)
+
+	lines := func(want string) {
+		t.Helper()
+		if n := node(gfx.RoleTextField, "保留行数"); n.Value != want {
+			t.Errorf("the field shows %q, want %q", n.Value, want)
+		}
+	}
+	press(node(gfx.RoleButton, "+"))
+	want(`{"scrollback":11000}`)
+	lines("11000")
+	press(node(gfx.RoleButton, "−"))
+	want(`{"scrollback":10000}`)
+	enter := func(text, end string) {
+		t.Helper()
+		press(node(gfx.RoleTextField, "保留行数"))
+		check(s.Keys("cmd+a"))
+		check(s.Type(text))
+		frame()
+		if last != "null" {
+			t.Errorf("an unfinished number was sent: %s", last)
+		}
+		dirty = true // the desktop may configure the page at any time
+		frame()
+		lines(text)
+		if end == "" { // leaving the field is enough
+			check(s.Click(300, 62))
+		} else {
+			check(s.Keys(end))
+		}
+		frame()
+	}
+	enter("2500", "enter")
+	want(`{"scrollback":2500}`)
+	lines("2500")
+	enter("3500", "")
+	want(`{"scrollback":3500}`)
+	enter("999999", "enter") // the nearest allowed number
+	want(`{"scrollback":50000}`)
+	lines("50000")
+	enter("many", "enter") // no number: the stored one comes back
+	want("null")
+	lines("50000")
+	press(node(gfx.RoleButton, "恢复默认"))
+	want(`{"scrollback":10000}`)
+	lines("10000")
+
+	pick("默认 Shell", "bash")
+	want(`{"shell":"/bin/bash"}`)
+	config["shell"], config["shellMissingLabel"], dirty = "/opt/gone", "gone（找不到）", true
+	frame()
+	value("默认 Shell", "gone（找不到）")
+	pick("默认 Shell", "自动（zsh）")
+	want(`{"shell":""}`)
+
+	// What this plugin does not offer keeps its value.
+	press(node(gfx.RoleSwitch, "Shell 集成"))
+	want(`{"behavior":{"disableWordWrap":true,"disableClickMove":true,"disableShellIntegration":true}}`)
+	check(s.Scroll(gfx.ScrollEvent{X: 300, Y: 400, DeltaY: 500}))
+	check(s.Wait(400e6))
+	press(node(gfx.RoleSwitch, "Option 键当作 Meta 键"))
+	want(`{"behavior":{"disableWordWrap":true,"disableClickMove":true,"disableShellIntegration":true,"optionAsMeta":true}}`)
+	shot("end")
+	check(s.Scroll(gfx.ScrollEvent{X: 300, Y: 400, DeltaY: -500}))
+	check(s.Wait(400e6))
+	frame()
+
+	press(node(gfx.RoleButton, "ⓘ"))
+	check(s.Wait(400e6))
+	shot("help")
+	if !strings.Contains(strings.Join(s.Texts(), ""), "改动对已打开的终端立即生效") {
+		t.Error("a click on the (i) shows no help")
+	}
+	check(s.Keys("escape"))
+	check(s.Move(300, 62)) // off the button, whose tooltip has the same words
+	check(s.Wait(900e6))
+	frame()
+	if strings.Contains(strings.Join(s.Texts(), ""), "改动对已打开的终端立即生效") {
+		t.Error("the help stays open")
+	}
+	theme = ui.LightTheme()
+	config["colors"] = map[string]any{"text": []int{31, 35, 40, 255}, "muted": []int{110, 118, 129, 255}, "card": []int{247, 248, 250, 255},
+		"line": []int{223, 225, 229, 255}, "accent": []int{9, 105, 218, 255}}
+	dirty = true
+	check(s.Resize(460, 700))
+	check(s.Wait(400e6))
+	shot("light-narrow")
+}

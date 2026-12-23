@@ -1,0 +1,163 @@
+// Installs the zip from disk with the desktop's own service and Core, then works in a real zsh.
+// See tests/install.sh.
+package pluginservice
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/1lck/Lithe-IDEA/desktop/internal/core"
+	"github.com/1lck/Lithe-IDEA/desktop/internal/nativeplugin"
+	"github.com/1lck/Lithe-IDEA/desktop/internal/plugininstall"
+	"github.com/1lck/Lithe-IDEA/desktop/internal/plugintrust"
+	"github.com/creack/pty"
+)
+
+func TestGhosttyInstalled(t *testing.T) {
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	const id = "io.github.xiaoyumuxi.terminal-ghostty"
+	archive := os.Getenv("GHOSTTY_ZIP")
+	data, err := os.ReadFile(archive)
+	check(err)
+	s := openBundleService(t, t.TempDir())
+	plan, err := s.Installer.Prepare(t.Context(), plugininstall.Request{Root: s.Root, ArchivePath: archive,
+		Source: plugintrust.Disk, ArchiveSHA256: hashHex(data)})
+	check(err)
+	t.Cleanup(func() { check(s.Installer.Discard(plan)) })
+	if out := s.CommitInstall(t.Context(), nil, plan, nil); !out.Installed || out.ApprovalErr != nil || out.EnableErr != nil {
+		t.Fatalf("install: %+v", out)
+	}
+	t.Cleanup(func() { s.ReserveLifecycle(id).Release() })
+	infos, err := s.EnabledTerminalProviders(t.Context())
+	check(err)
+	t.Logf("offered: %+v", infos)
+
+	cmd := exec.Command("/bin/zsh", "-f", "-i")
+	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "PS1=ready> ", "LANG=en_US.UTF-8")
+	file, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: 80, Rows: 24})
+	check(err)
+	defer func() { _ = file.Close(); _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	var mu sync.Mutex
+	var pending []byte
+	var busy time.Time // when the shell or the terminal last said something
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, err := file.Read(buf)
+			mu.Lock()
+			pending, busy = append(pending, buf[:n]...), time.Now()
+			mu.Unlock()
+			if err != nil {
+				return
+			}
+		}
+	}()
+	all := []string{"interactive", "hiddenStart", "retainedText", "clear", "copy"}
+	granted := nativeplugin.TerminalInteractive | nativeplugin.TerminalHiddenStart | nativeplugin.TerminalRetainedText |
+		nativeplugin.TerminalClear | nativeplugin.TerminalCopy
+	o := TerminalProviderOptions{Authority: "local", Wake: func() {}, Go: func(work func()) { work() },
+		Emit:            func(json.RawMessage) nativeplugin.TerminalStatus { return nativeplugin.TerminalOK },
+		GrantedFeatures: granted, RequiredFeatures: all,
+		Stream: &nativeplugin.TerminalStream{
+			Read: func(dst []byte) (int, nativeplugin.TerminalStatus) {
+				mu.Lock()
+				defer mu.Unlock()
+				if len(pending) == 0 {
+					return 0, nativeplugin.TerminalLater
+				}
+				n := copy(dst, pending)
+				pending = pending[n:]
+				return n, nativeplugin.TerminalOK
+			},
+			Write: func(b []byte) (int, nativeplugin.TerminalStatus) {
+				mu.Lock()
+				busy = time.Now()
+				mu.Unlock()
+				n, err := file.Write(b)
+				if err != nil {
+					return 0, nativeplugin.TerminalFailed
+				}
+				return n, nativeplugin.TerminalOK
+			},
+			Resize: func(cols, rows, w, h uint32) nativeplugin.TerminalStatus {
+				_ = pty.Setsize(file, &pty.Winsize{Cols: uint16(cols), Rows: uint16(rows), X: uint16(w), Y: uint16(h)})
+				return nativeplugin.TerminalOK
+			},
+		}}
+	if _, load, err := s.OpenTerminalProvider(t.Context(), o); load != nil || !errors.Is(err, ErrNativeConsent) {
+		t.Fatalf("an unsigned library must ask first: %v", err)
+	}
+	o.Explicit = &core.TerminalProviderPreference{PluginID: id, ProviderID: id + ".ghostty"}
+	o.Consent = func(NativeSource) NativeConsent { return NativeAlways }
+	_, load, err := s.OpenTerminalProvider(t.Context(), o)
+	check(err)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	term, err := load.Mount()
+	check(err)
+	defer func() { check(term.Close()) }()
+	check(term.Viewport(nativeplugin.TerminalViewport{Width: 1028, Height: 656, WidthPX: 1028, HeightPX: 656, Scale: 1, Visible: true, Focused: true}))
+	check(term.Start(nil))
+	wait := func(want string) string {
+		t.Helper()
+		for end := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			check(term.Pump(nativeplugin.TerminalReadable, 10000))
+			text, err := term.Snapshot(64 << 10)
+			check(err)
+			if strings.Contains(text, want) {
+				return text
+			}
+			if time.Now().After(end) {
+				t.Fatalf("no %q in %q", want, text)
+			}
+		}
+	}
+	wait("ready>")
+	_, err = file.WriteString("stty size; printf '\\033[c'; read -t 2 -k 9 reply; print -r -- got ${(V)reply}\n")
+	check(err)
+	text := wait("got ^[")
+	if !strings.Contains(text, "40 142") {
+		t.Errorf("the shell has another size: %q", text)
+	}
+	_, err = file.WriteString("seq 1 20000; echo done-$((1+1))\n")
+	check(err)
+	began := time.Now()
+	wait("done-2")
+	t.Logf("20000 lines in %v", time.Since(began))
+	_, err = file.WriteString("clear; vim -u NONE -c 'call setline(1, \"from vim 终端\")' -c redraw\n")
+	check(err)
+	wait("from vim 终端")
+	// Vim asks the terminal about itself. Answers that arrive after it has left would go to the shell.
+	for quiet := false; !quiet; time.Sleep(10 * time.Millisecond) {
+		check(term.Pump(nativeplugin.TerminalReadable, 10000))
+		mu.Lock()
+		quiet = len(pending) == 0 && time.Since(busy) > 400*time.Millisecond
+		mu.Unlock()
+	}
+	_, err = file.WriteString("\x1b:q!\r")
+	check(err)
+	wait("ready>") // vim drops what is typed before it has left
+	_, err = file.WriteString("echo back-$((2+2))\n")
+	check(err)
+	wait("back-4")
+	// The approval is kept once the terminal is up, so the next one needs no question.
+	auto := o
+	auto.Explicit, auto.Consent = nil, nil
+	if picked, second, err := s.OpenTerminalProvider(t.Context(), auto); err != nil || second == nil || picked.Selected == nil || picked.Selected.PluginID != id {
+		t.Fatalf("an approved sole terminal is not used by itself: %+v, %v", picked, err)
+	} else {
+		check(second.Close())
+	}
+}

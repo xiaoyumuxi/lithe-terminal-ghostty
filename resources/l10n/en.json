@@ -1,0 +1,1 @@
+{ "displayName": "Ghostty Terminal", "terminalProviders": { "io.github.xiaoyumuxi.terminal-ghostty.ghostty": { "title": "Ghostty" } } }

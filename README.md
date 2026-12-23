@@ -1,0 +1,69 @@
+<p align="center"><img src="assets/ghostty.svg" width="96" alt="Ghostty"></p>
+
+# Ghostty Terminal for Lithe
+
+An unofficial terminal for the Lithe desktop app on macOS, built on libghostty-vt, with Kitty graphics and keyboard support.
+
+Lithe 桌面版的第三方终端插件，终端核心是 [libghostty-vt](https://github.com/ghostty-org/ghostty) 1.1.0。
+只支持 macOS 13 及以上，Apple 芯片和 Intel 通用。本插件不是 Ghostty 或 Lithe 的官方作品。
+
+它使用的是 Ghostty 的终端解析核心，不是整个 Ghostty 应用：不读取 `~/.config/ghostty/config`，
+画面由 Lithe 绘制，字体、字号、光标等沿用 Lithe 的终端设置。
+
+## 安装和切换
+
+1. 在 Lithe 插件市场搜索 Ghostty 安装；也可以从 [Releases](https://github.com/xiaoyumuxi/lithe-terminal-ghostty/releases) 下载 zip，在市场菜单里选“从磁盘安装插件…”。
+2. 暂时停用正在使用的终端插件（如 Motty）。Lithe 会优先使用已授权的终端，不停用就不会轮到 Ghostty。
+3. 新建终端，在“选择终端提供者”中选 `io.github.xiaoyumuxi.terminal-ghostty`，再选“始终允许”。
+
+之后如果重新启用另一个终端插件，新开终端时 Lithe 会询问用哪一个。
+
+设置在 Lithe 设置窗口的“终端”页：字体、字号、字重、行距、连字、光标、回滚行数、默认 Shell、Shell 集成、Option 键。
+这些设置由 Lithe 保存，与 Motty 等其他终端共用；启用了多个终端插件时，先在页面顶部选择 Ghostty。
+“单击移动光标”和“自动换行”本插件没有实现，因此不显示，也不会改动它们的值。
+
+## 功能
+
+| 功能 | 状态 |
+| --- | --- |
+| 真彩色、文字样式、中文、组合 emoji、画线字符 | 支持 |
+| 输入法、粘贴（含 bracketed paste）、Kitty 键盘协议（含松键和全部按键上报） | 支持 |
+| 选择（字、词、行、块）、复制、链接、鼠标上报、滚动条 | 支持 |
+| 备用屏幕、同步刷新、焦点上报、恢复历史文字、清屏 | 支持 |
+| 终端内查找 | 未声明支持 |
+| 关闭自动换行、点击移动光标 | 不支持 |
+| Kitty 图片：PNG、RGB、RGBA、压缩数据、动画、裁剪、缩放、层级、Unicode 占位符 | 支持；可直接传数据，也可传本机文件、临时文件或共享内存 |
+| 程序读写剪贴板（OSC 52） | 关闭，避免终端里的程序读写剪贴板 |
+
+### 试一张图片
+
+```sh
+printf '\e_Ga=T,f=100,t=f;%s\e\\\n' "$(printf %s "$PWD/图片.png" | base64)"
+```
+
+- 有些程序只看环境变量判断终端，而 Lithe 设置的是 `TERM_PROGRAM=Lithe`。例如 omp 因此只画占位框。
+  插件改不了这个变量，可以在 `~/.zshrc` 里加一行：`[[ $TERM_PROGRAM == Lithe ]] && export TERM_PROGRAM=ghostty`（Lithe 里的其他终端插件也会受影响）。
+  直接询问终端名称的程序得到的回答是 `ghostty`。
+- 和 Ghostty 一样，终端里的程序可以让终端读取本机图片文件来显示。插件只放行普通文件，管道和设备会被拒绝，以免卡住 Lithe。
+- 单张图片未压缩超过约 15 MB 时，会先缩小再显示。
+
+## 构建和测试
+
+只需要 Xcode 命令行工具。脚本会下载固定版本的 libghostty-vt 并核对 SHA-256。
+
+```sh
+scripts/build.sh                                      # 构建并运行探针测试，产物在 dist/
+tests/sanitize.sh                                     # 内存检查，以及 Intel 版本（需要 Rosetta）
+LITHE_DIR=/path/to/Lithe-IDEA tests/desktop.sh        # 用 Lithe 的加载器和 Viva 绘制，核对图片像素并截图
+LITHE_DIR=/path/to/Lithe-IDEA LITHE_REV=desktop-v0.8.39 tests/install.sh   # 真实 Core 安装，跑 zsh 和 vim
+```
+
+后两项在本仓库的 `.cache` 里用 Lithe 源码的临时副本运行，不修改 Lithe 检出。
+
+## 维护
+
+- `abi/` 里是 Lithe 终端接口和 Viva 的头文件。Lithe 更换 Viva 版本后，要同步头文件和 `scripts/build.sh` 里的校验值并重新发布，否则新版 Lithe 可能拒绝加载。
+- 每次重新构建，动态库的哈希都会变，更新后用户需要重新授权。
+- 升级 libghostty-vt 时改 `scripts/build.sh` 里的版本和 SHA-256，并更新 `licenses/` 和 `NOTICE`。
+
+许可证：Apache-2.0。第三方组件见 `NOTICE`。

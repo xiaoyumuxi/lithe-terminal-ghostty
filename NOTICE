@@ -1,0 +1,18 @@
+Ghostty Terminal for Lithe
+Licensed under the Apache License 2.0 (see LICENSE).
+This is an independent community plugin. It is not made or endorsed by the Ghostty project or by Lithe.
+
+lib/terminal.dylib statically contains the prebuilt libghostty-vt 1.1.0 from the Ghostty project, unmodified:
+  libghostty-vt  MIT                 licenses/ghostty.txt  https://github.com/ghostty-org/ghostty
+which in turn is built with:
+  simdutf        see the file        licenses/simdutf.txt  https://github.com/simdutf/simdutf
+  Highway        see the file        licenses/highway.txt  https://github.com/google/highway
+  Wuffs          see the file        licenses/wuffs.txt    https://github.com/google/wuffs
+  uucode         see the file        licenses/uucode.txt   https://github.com/jacobsandlund/uucode
+
+The icon assets/ghostty.svg is the Ghostty logo, drawn by Simple Icons (CC0 1.0, https://simpleicons.org) and
+colored here. The Ghostty name and logo belong to the Ghostty project and only show which terminal core this uses.
+
+It is compiled against these interface headers:
+  viva.h                             licenses/viva.txt
+  lithe_native_terminal.h            Apache-2.0, from Lithe (LICENSE)

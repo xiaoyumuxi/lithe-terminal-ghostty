@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 0,
+  "id": "io.github.xiaoyumuxi.terminal-ghostty",
+  "displayName": "Ghostty Terminal",
+  "version": "0.1.1",
+  "pluginAPIVersion": 0,
+  "requires": { "ui": 0, "nativeUI": 0 },
+  "vendor": {
+    "id": "io.github.xiaoyumuxi",
+    "displayName": "xiaoyumuxi",
+    "signatureRequirement": "none"
+  },
+  "permissions": ["ui.contribute", "terminal.provide"],
+  "activationEvents": ["onTerminalProvider:io.github.xiaoyumuxi.terminal-ghostty.ghostty"],
+  "ui": {
+    "terminalProviders": [{
+      "id": "io.github.xiaoyumuxi.terminal-ghostty.ghostty",
+      "title": "Ghostty",
+      "nativeView": { "library": "lib/terminal.dylib", "sha256": "@SHA256@" },
+      "variants": [{
+        "id": "canvas",
+        "session": "stream",
+        "surface": "canvas",
+        "authority": ["local", "remote"],
+        "features": ["interactive", "hiddenStart", "retainedText", "clear", "copy"]
+      }]
+    }]
+  }
+}

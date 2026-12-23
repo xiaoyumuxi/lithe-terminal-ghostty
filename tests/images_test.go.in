@@ -1,0 +1,261 @@
+// Sends pictures as programs do and looks at the pixels Viva paints. Part of tests/desktop.sh.
+package nativeplugin
+
+import (
+	"bytes"
+	"compress/zlib"
+	"encoding/base64"
+	"fmt"
+	pix "image"
+	"image/color"
+	"image/draw"
+	"image/png"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+var (
+	red, green, blue = color.NRGBA{230, 20, 20, 255}, color.NRGBA{20, 200, 20, 255}, color.NRGBA{20, 40, 230, 255}
+	white, ground    = color.NRGBA{250, 250, 250, 255}, color.NRGBA{0x1c, 0x1d, 0x20, 255}
+)
+
+func quarters(w, h int, c [4]color.NRGBA) *pix.NRGBA {
+	m := pix.NewNRGBA(pix.Rect(0, 0, w, h))
+	for i, c := range c {
+		x, y := i%2*w/2, i/2*h/2
+		draw.Draw(m, pix.Rect(x, y, x+w/2, y+h/2), pix.NewUniform(c), pix.Point{}, draw.Src)
+	}
+	return m
+}
+
+func solid(w, h int, c color.NRGBA) *pix.NRGBA { return quarters(w, h, [4]color.NRGBA{c, c, c, c}) }
+
+func file(m pix.Image) []byte {
+	var b bytes.Buffer
+	if err := png.Encode(&b, m); err != nil {
+		panic(err)
+	}
+	return b.Bytes()
+}
+
+// In pieces of 4096 characters, as the protocol wants it.
+func kitty(control string, data []byte) string {
+	text := base64.StdEncoding.EncodeToString(data)
+	var b strings.Builder
+	for first := true; first || text != ""; first = false {
+		n, more := min(4096, len(text)), 0
+		if n < len(text) {
+			more = 1
+		}
+		if first {
+			fmt.Fprintf(&b, "\x1b_G%s,m=%d;%s\x1b\\", control, more, text[:n])
+		} else {
+			fmt.Fprintf(&b, "\x1b_Gm=%d;%s\x1b\\", more, text[:n])
+		}
+		text = text[n:]
+	}
+	return b.String()
+}
+
+func at(row, col int, text string) string { return fmt.Sprintf("\x1b[%d;%dH%s", row, col, text) }
+
+type screen struct {
+	t     *testing.T
+	send  func(string)
+	shot  func(string)
+	input *strings.Builder
+
+	resize func(cols, rows int)
+}
+
+// One look at the page; name says what is wrong when a color does not match.
+func (s screen) look(name string, want map[[2]float64]color.NRGBA) {
+	s.t.Helper()
+	s.shot(name)
+	f, err := os.Open(filepath.Join(os.Getenv("GHOSTTY_SHOTS"), name+".png"))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer f.Close()
+	m, err := png.Decode(f)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	scale := float64(m.Bounds().Dx()) / 828
+	for cell, c := range want {
+		x, y := int((14+cell[1]*8)*scale), int((8+cell[0]*20)*scale)
+		got := color.NRGBAModel.Convert(m.At(x, y)).(color.NRGBA)
+		for _, d := range []int{int(got.R) - int(c.R), int(got.G) - int(c.G), int(got.B) - int(c.B)} {
+			if d < -6 || d > 6 {
+				s.t.Errorf("%s: row %.2f column %.2f is %v, not %v", name, cell[0], cell[1], got, c)
+				break
+			}
+		}
+	}
+}
+
+func (s screen) reply(want string) {
+	s.t.Helper()
+	if got := s.input.String(); got != want {
+		s.t.Errorf("replied %q, not %q", got, want)
+	}
+	s.input.Reset()
+}
+
+func testImages(s screen) {
+	type points = map[[2]float64]color.NRGBA
+	quad := quarters(40, 40, [4]color.NRGBA{red, green, blue, white})
+	s.input.Reset()
+	s.send("\x1bc\x1b[?25l")
+
+	// The question programs ask first, then each format.
+	s.send("\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\")
+	s.reply("\x1b_Gi=31;OK\x1b\\")
+	s.send(at(1, 1, kitty("a=T,f=100,i=1,c=10,r=4,C=1", file(quad))))
+	s.reply("\x1b_Gi=1;OK\x1b\\")
+	s.send(at(1, 16, "\x1b_Ga=p,i=1,p=2,x=20,y=0,w=20,h=20,c=4,r=2,C=1,q=2\x1b\\"))
+	var packed bytes.Buffer
+	z := zlib.NewWriter(&packed)
+	_, _ = z.Write(solid(30, 10, green).Pix)
+	_ = z.Close()
+	s.send(at(1, 26, kitty("a=T,f=32,s=30,v=10,o=z,i=2,c=4,r=2,C=1,q=2", packed.Bytes())))
+	s.send(at(1, 36, kitty("a=T,f=24,s=1,v=1,i=3,c=4,r=2,C=1,q=2", []byte{20, 40, 230})))
+	half := solid(8, 8, color.NRGBA{255, 0, 0, 128})
+	s.send(at(1, 46, kitty("a=T,f=100,i=4,c=4,r=2,C=1,q=2", file(half))))
+	s.look("images", points{
+		{1, 2}: red, {1, 7}: green, {3, 2}: blue, {3, 7}: white, {4.3, 2}: ground, {1, 10.5}: ground,
+		{0.1, 15.2}: green, {1.9, 18.8}: green, {1, 14.5}: ground, {1, 19.5}: ground,
+		{1, 27}: green, {1, 37}: blue, {1, 47}: {141, 14, 16, 255},
+	})
+
+	// Without a size, one pixel of the image is one of the screen, which has two for each point.
+	s.send("\x1bc\x1b[?25l" + at(2, 2, kitty("a=T,f=100,i=5,C=1,q=2", file(solid(64, 80, blue)))))
+	s.look("natural", points{{1.1, 1.2}: blue, {2.9, 4.8}: blue, {3.1, 2}: ground, {2, 5.2}: ground})
+
+	// Above the text, beneath it, and beneath the colors of the cells.
+	s.send("\x1bc\x1b[?25l")
+	for i, z := range []string{"0", "-1", "-1073741825"} {
+		s.send(at(1+3*i, 1, "\x1b[48;2;250;250;250m  \x1b[0m  \x1b[38;2;20;200;20m\u2588\u2588\x1b[0m") +
+			at(1+3*i, 1, kitty("a=T,f=100,C=1,q=2,c=8,r=2,z="+z+fmt.Sprintf(",i=%d", 6+i), file(solid(16, 16, blue)))))
+	}
+	s.look("layers", points{
+		{0.5, 1}: blue, {0.5, 3}: blue, {0.5, 5}: blue,
+		{3.5, 1}: blue, {3.5, 3}: blue, {3.5, 5}: green,
+		{6.5, 1}: white, {6.5, 3}: blue, {6.5, 5}: green, {7.5, 1}: blue,
+	})
+
+	// Cells that stand for a picture, as tmux and editors need them. The text around moves them.
+	marks := []string{"\u0305", "\u030d", "\u030e", "\u0310"}
+	s.send("\x1bc\x1b[?25l" + kitty("a=T,U=1,f=100,i=42,c=4,r=4,q=2", file(quarters(64, 160, [4]color.NRGBA{red, green, blue, white}))))
+	for row := range 4 {
+		s.send(at(2+row, 5, "\x1b[38;5;42m"))
+		for col := range 4 {
+			s.send("\U0010eeee" + marks[row] + marks[col])
+		}
+		s.send("\x1b[39m|")
+	}
+	s.look("placeholders", points{{2, 5}: red, {2, 7}: green, {4, 5}: blue, {4, 7}: white, {5.2, 6}: ground, {3, 3.5}: ground})
+
+	// A picture leaves the view with its rows, comes back, and goes when it is deleted.
+	s.send("\x1bc\x1b[?25l" + at(1, 1, kitty("a=T,f=100,i=1,c=10,r=4,C=1,q=2", file(quad))) + at(21, 1, "\n\n\n"))
+	s.look("scrolled", points{{0.5, 2}: blue, {1.5, 7}: white, {2.3, 2}: ground, {-0.2, 2}: ground})
+	s.send("\x1b_Ga=d,d=I,i=1\x1b\\")
+	s.look("deleted", points{{0.5, 2}: ground})
+
+	// More pixels than Viva takes at once, and far more than are shown.
+	big := quarters(3600, 2400, [4]color.NRGBA{red, green, blue, white})
+	raw := file(big)
+	began := time.Now()
+	s.send("\x1bc\x1b[?25l" + kitty("a=T,f=100,i=1,c=90,r=20,C=1,q=2", raw))
+	s.look("large", points{{5, 20}: red, {5, 70}: green, {15, 20}: blue, {15, 70}: white})
+	s.t.Logf("a picture of 3600 x 2400 took %v", time.Since(began))
+
+	// Files. A pipe that nobody writes to must not stop the terminal.
+	dir := s.t.TempDir()
+	name := filepath.Join(dir, "a.png")
+	if err := os.WriteFile(name, file(solid(8, 8, red)), 0o600); err != nil {
+		s.t.Fatal(err)
+	}
+	s.input.Reset()
+	s.send("\x1bc\x1b[?25l" + kitty("a=T,f=100,t=f,i=1,c=4,r=2,C=1", []byte(name)))
+	s.reply("\x1b_Gi=1;OK\x1b\\")
+	temporary, err := os.CreateTemp("", "tty-graphics-protocol-*.png")
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	_, _ = temporary.Write(file(solid(8, 8, green)))
+	_ = temporary.Close()
+	defer os.Remove(temporary.Name())
+	s.send(at(1, 11, kitty("a=T,f=100,t=t,i=2,c=4,r=2,C=1", []byte(temporary.Name()))))
+	s.reply("\x1b_Gi=2;OK\x1b\\")
+	s.look("files", points{{1, 2}: red, {1, 12}: green})
+	if _, err := os.Stat(temporary.Name()); err == nil {
+		s.t.Error("the temporary file is still there")
+	}
+	pipe := filepath.Join(dir, "pipe")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		s.t.Fatal(err)
+	}
+	stuck := time.AfterFunc(3*time.Second, func() {
+		s.t.Error("a pipe stopped the terminal")
+		if f, err := os.OpenFile(pipe, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_ = f.Close()
+		}
+	})
+	s.send(kitty("a=T,f=100,t=f,i=3", []byte(pipe)))
+	// Neither a sequence broken by controls, nor one that comes byte by byte, gets past the check.
+	s.send(strings.Replace(kitty("a=T,f=100,t=f,i=3", []byte(pipe)), "\x1b_", "\x1b\x00\x1b\x7f\x01_", 1))
+	for _, b := range []byte(kitty("a=T,f=100,t=f,i=3", []byte(pipe)) + kitty("a=T,i=3,t=f,f=100", []byte("/dev/random"))) {
+		s.send(string([]byte{b}))
+	}
+	long := kitty("a=T,f=100,t=f,i=3", bytes.Repeat([]byte("/"), 3000)) // several pieces
+	s.send(long + kitty("a=T,f=100,t=f,i=3", bytes.Repeat([]byte("/"), 9000)))
+	stuck.Stop()
+	s.send(at(1, 21, kitty("a=T,f=100,i=4,c=4,r=2,C=1,q=2", file(solid(8, 8, white)))+"\x1b_Gq=2\x1b\\\x1b_x\x1b\\ok"))
+	s.look("after pipes", points{{1, 2}: red, {1, 22}: white})
+	if !strings.Contains(s.input.String(), "i=3;E") {
+		s.t.Errorf("a pipe was answered with %q", s.input.String())
+	}
+	s.input.Reset()
+
+	// Every cell in colors of its own needs more than one layer. Viva must take them, in order.
+	var cells strings.Builder
+	cells.WriteString("\x1bc\x1b[?25l")
+	s.resize(260, 80)
+	for row := range 80 {
+		cells.WriteString(at(row+1, 1, ""))
+		for col := range 260 {
+			fmt.Fprintf(&cells, "\x1b[48;2;%d;40;%dm%s", 200+(row+col)%2, col%200, []string{" ", "x"}[col%2])
+		}
+	}
+	s.send(cells.String() + at(1, 1, kitty("a=T,f=100,i=1,c=4,r=2,C=1,q=2", file(solid(8, 8, green)))))
+	s.shot("crowded")
+	s.resize(100, 22)
+
+	// Two frames in a loop.
+	s.send("\x1bc\x1b[?25l" + kitty("a=T,f=100,i=9,c=4,r=2,C=1,q=2", file(solid(16, 16, red))) +
+		kitty("a=f,f=100,i=9,z=60,q=2", file(solid(16, 16, blue))) + "\x1b_Ga=a,i=9,r=1,z=60,q=2\x1b\\\x1b_Ga=a,i=9,s=3,v=1,q=2\x1b\\")
+	seen := map[color.NRGBA]int{}
+	last := color.NRGBA{}
+	for end := time.Now().Add(700 * time.Millisecond); time.Now().Before(end); time.Sleep(15 * time.Millisecond) {
+		s.shot("animation")
+		data, _ := os.ReadFile(filepath.Join(os.Getenv("GHOSTTY_SHOTS"), "animation.png"))
+		m, err := png.Decode(bytes.NewReader(data))
+		if err != nil {
+			s.t.Fatal(err)
+		}
+		scale := float64(m.Bounds().Dx()) / 828
+		if c := color.NRGBAModel.Convert(m.At(int(30*scale), int(28*scale))).(color.NRGBA); c != last {
+			seen[c]++
+			last = c
+		}
+	}
+	s.t.Logf("animation: %v", seen)
+	if seen[red] < 3 || seen[blue] < 3 || len(seen) != 2 {
+		s.t.Errorf("the animation showed %v", seen)
+	}
+}

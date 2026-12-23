@@ -1,0 +1,124 @@
+// Runs the finished package through the desktop's own loader and Viva. See tests/desktop.sh.
+package nativeplugin
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/headless"
+	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/desktop"
+)
+
+func TestDesktop(t *testing.T) {
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := os.Getenv("GHOSTTY_PACKAGE")
+	data, err := os.ReadFile(filepath.Join(root, "plugin.json"))
+	check(err)
+	var manifest struct {
+		ID string
+		UI struct {
+			TerminalProviders []struct {
+				ID         string
+				NativeView struct{ Library, SHA256 string }
+				Variants   []struct{ ID, Session, Surface string }
+			}
+		}
+	}
+	check(json.Unmarshal(data, &manifest))
+	p := manifest.UI.TerminalProviders[0]
+	features := TerminalInteractive | TerminalHiddenStart | TerminalClear | TerminalRetainedText | TerminalCopy
+	cat, err := os.ReadFile(os.Getenv("GHOSTTY_SCREEN"))
+	check(err)
+	output := string(cat)
+	var input strings.Builder
+	inv := new(app.Invalidator)
+	term, err := OpenTerminal(t.Context(), TerminalOptions{
+		Package: root, PluginID: manifest.ID, Library: p.NativeView.Library, SHA256: p.NativeView.SHA256,
+		Selection:        TerminalSelection{Provider: p.ID, Variant: p.Variants[0].ID, Session: p.Variants[0].Session, Surface: p.Variants[0].Surface},
+		SelectedFeatures: features, RequiredFeatures: features, GrantedFeatures: features,
+		Wake: inv.Invalidate, Emit: func(json.RawMessage) TerminalStatus { return TerminalOK },
+		Stream: &TerminalStream{
+			Read: func(dst []byte) (int, TerminalStatus) {
+				if output == "" {
+					return 0, TerminalLater
+				}
+				n := copy(dst, output)
+				output = output[n:]
+				return n, TerminalOK
+			},
+			Write:  func(b []byte) (int, TerminalStatus) { input.Write(b); return len(b), TerminalOK },
+			Resize: func(uint32, uint32, uint32, uint32) TerminalStatus { return TerminalOK },
+		},
+	})
+	check(err)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	defer func() { check(term.Close()) }()
+	check(term.Mount())
+	const width, height = 828, 456
+	theme := ui.DarkTheme()
+	var drawErr error
+	page := ui.NewPage(ui.PageConfig{Theme: &theme, View: func() {
+		ui.Column().FillWidth().Grow(1).Shrink(1).MinHeight(0).Children(func() {
+			if drawErr == nil {
+				drawErr = term.View()
+			}
+		})
+	}})
+	s, err := headless.Open(desktop.Configure(page, app.Config{Width: width, Height: height, Invalidator: inv}), nil, headless.Options{})
+	check(err)
+	defer s.Close()
+	const look = `{"colors":{"background":"#1c1d20","solid":"#1c1d20","foreground":"#dfe1e5","cursor":"#3871e1","selection":"#3871e170"},
+		"font":{"face":0,"size":13,"cellWidth":8,"cellHeight":20,"ligatures":true},"scrollback":2000}`
+	check(term.Configure(json.RawMessage(look)))
+	check(term.Viewport(TerminalViewport{Width: width, Height: height, WidthPX: width * 2, HeightPX: height * 2, Scale: 2, Visible: true, Focused: true}))
+	check(term.Prefill("restored history"))
+	check(term.Start(nil))
+	check(term.Pump(TerminalReadable, 100000))
+	shot := func(name string) {
+		t.Helper()
+		inv.Invalidate()
+		check(s.Frame())
+		check(drawErr)
+		check(s.Screenshot(filepath.Join(os.Getenv("GHOSTTY_SHOTS"), name+".png")))
+	}
+	shot("screen")
+	// Blank cells are not drawn, so the page reports the words without them.
+	if texts := strings.Join(s.Texts(), "\n"); !strings.Contains(texts, "restoredhistory") {
+		t.Errorf("history is missing: %q", texts)
+	}
+	// A double click travels through Viva, and the selection is what the desktop copies.
+	check(s.DoubleClick(14+8*2, 8+20*1.5))
+	copied, err := term.Copy(1024)
+	check(err)
+	if copied != "project" {
+		t.Errorf("a double click selected %q", copied)
+	}
+	shot("selection")
+	check(term.Configure(json.RawMessage(strings.Replace(strings.Replace(look, "1c1d20", "ffffff", 2), "dfe1e5", "1f2328", 1))))
+	shot("light")
+	check(term.Configure(json.RawMessage(look)))
+	testImages(screen{t: t, input: &input, shot: shot, resize: func(cols, rows int) {
+		t.Helper()
+		w, h := uint32(cols*8+28), uint32(rows*20+16)
+		check(term.Viewport(TerminalViewport{Width: w, Height: h, WidthPX: w * 2, HeightPX: h * 2, Scale: 2, Visible: true, Focused: true}))
+	}, send: func(text string) {
+		t.Helper()
+		output += text
+		for output != "" {
+			check(term.Pump(TerminalReadable, 100000))
+		}
+		check(term.Pump(TerminalReadable, 100000))
+	}})
+}
