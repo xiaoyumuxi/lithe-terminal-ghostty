@@ -1,11 +1,6 @@
 // The stream, the parser and the screen's life cycle.
 #include "session.h"
 
-#include <time.h>
-#include <unistd.h>
-
-int64_t clock_ns(void) { return (int64_t)clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
-
 bool grow(void *buffer, size_t *capacity, size_t need, size_t size) {
     if (need <= *capacity) return true;
     size_t next = need + need / 2 + 64;
@@ -185,9 +180,9 @@ int32_t session_open(Session *s) {
     ghostty_terminal_set(s->term, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_FILE, &yes);
     ghostty_terminal_set(s->term, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_SHARED_MEM, &yes);
     char temporary[1024];
-    size_t length = confstr(_CS_DARWIN_USER_TEMP_DIR, temporary, sizeof temporary);
-    if (length > 1 && length <= sizeof temporary) {
-        GhosttyString directory = {(const uint8_t *)temporary, length - 1};
+    size_t length = temporary_directory(temporary, sizeof temporary);
+    if (length) {
+        GhosttyString directory = {(const uint8_t *)temporary, length};
         ghostty_terminal_set(s->term, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_TEMP_FILE, &directory);
     }
     ghostty_terminal_set(s->term, GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &clusters);
@@ -376,8 +371,7 @@ int32_t session_pump(Session *s, uint32_t events, uint32_t budget_us) {
     return rc;
 }
 
-// The number of bytes of the UTF-8 character at p, or 0 for an invalid one.
-static uint32_t rune(const uint8_t *p, size_t left, uint32_t *out) {
+uint32_t rune(const uint8_t *p, size_t left, uint32_t *out) {
     uint32_t n = p[0] < 0x80 ? 1 : p[0] >= 0xc2 && p[0] < 0xe0 ? 2 : p[0] >= 0xe0 && p[0] < 0xf0 ? 3 :
         p[0] >= 0xf0 && p[0] < 0xf5 ? 4 : 0;
     if (!n || n > left) return 0;

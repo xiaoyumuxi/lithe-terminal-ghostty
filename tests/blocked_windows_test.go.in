@@ -1,0 +1,27 @@
+package nativeplugin
+
+import (
+	"path/filepath"
+	"syscall"
+	"testing"
+	"unsafe"
+)
+
+// blocked returns files that could stop whoever opens or reads them, or send the user's login to a server.
+func blocked(t *testing.T, dir string) ([]string, func()) {
+	t.Helper()
+	const pipe = `\\.\pipe\ghostty-plugin-test`
+	name, err := syscall.UTF16PtrFromString(pipe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := syscall.NewLazyDLL("kernel32.dll").NewProc("CreateNamedPipeW")
+	const duplex, reject, connections = 3, 8, 255
+	h, _, err := create.Call(uintptr(unsafe.Pointer(name)), duplex, reject, connections, 512, 512, 0, 0)
+	if syscall.Handle(h) == syscall.InvalidHandle {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.CloseHandle(syscall.Handle(h)) })
+	return []string{pipe, `//./pipe/ghostty-plugin-test`, `\\localhost\c$\Windows\win.ini`, filepath.Join(dir, "NUL.png"), "CON", dir},
+		func() { _ = syscall.CloseHandle(syscall.Handle(h)) }
+}

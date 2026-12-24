@@ -2,13 +2,18 @@ Ghostty Terminal for Lithe
 Licensed under the Apache License 2.0 (see LICENSE).
 This is an independent community plugin. It is not made or endorsed by the Ghostty project or by Lithe.
 
-lib/terminal.dylib statically contains the prebuilt libghostty-vt 1.1.0 from the Ghostty project, unmodified:
+The library in lib statically contains libghostty-vt 1.1.0 from the Ghostty project, unmodified. On macOS (terminal.dylib)
+and Windows (terminal.dll) it is the prebuilt one; for Linux (terminal.so) scripts/build.sh builds it from its source release:
   libghostty-vt  MIT                 licenses/ghostty.txt  https://github.com/ghostty-org/ghostty
 which in turn is built with:
   simdutf        see the file        licenses/simdutf.txt  https://github.com/simdutf/simdutf
   Highway        see the file        licenses/highway.txt  https://github.com/google/highway
   Wuffs          see the file        licenses/wuffs.txt    https://github.com/google/wuffs
   uucode         see the file        licenses/uucode.txt   https://github.com/jacobsandlund/uucode
+  Zig            MIT                 licenses/zig.txt      https://ziglang.org (its runtime library)
+
+Outside macOS the plugin decodes PNG files with the Wuffs decoder in that library. The Windows library also contains:
+  mingw-w64      ZPL 2.1             licenses/mingw-w64.txt  https://www.mingw-w64.org (its runtime library)
 
 The icon assets/ghostty.svg is the Ghostty logo, drawn by Simple Icons (CC0 1.0, https://simpleicons.org) and
 colored here. The Ghostty name and logo belong to the Ghostty project and only show which terminal core this uses.

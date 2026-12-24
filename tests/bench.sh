@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Compares finished terminal plugins, each in its own process and in turns, with the loader of a Lithe-IDEA revision.
-#   LITHE_DIR=~/Dev/OpenRes/Lithe-IDEA LITHE_REV=desktop-v0.8.39 tests/bench.sh Ghostty=dist/package Motty=/path/to/dev.lithe.terminal/0.1.0
+#   LITHE_DIR=~/Dev/OpenRes/Lithe-IDEA LITHE_REV=desktop-v0.8.39 tests/bench.sh Ghostty=dist/darwin Motty=/path/to/dev.lithe.terminal/0.1.0
 set -euo pipefail
 start=$PWD
 cd "$(dirname "$0")/.."

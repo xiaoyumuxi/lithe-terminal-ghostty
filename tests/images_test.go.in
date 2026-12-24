@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -196,20 +195,21 @@ func testImages(s screen) {
 	if _, err := os.Stat(temporary.Name()); err == nil {
 		s.t.Error("the temporary file is still there")
 	}
-	pipe := filepath.Join(dir, "pipe")
-	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
-		s.t.Fatal(err)
-	}
+	refused, free := blocked(s.t, dir)
 	stuck := time.AfterFunc(3*time.Second, func() {
-		s.t.Error("a pipe stopped the terminal")
-		if f, err := os.OpenFile(pipe, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
-			_ = f.Close()
-		}
+		s.t.Error("a file stopped the terminal")
+		free()
 	})
-	s.send(kitty("a=T,f=100,t=f,i=3", []byte(pipe)))
+	for _, name := range refused {
+		s.send(kitty("a=T,f=100,t=f,i=3", []byte(name)))
+		if !strings.HasPrefix(s.input.String(), "\x1b_Gi=3;E") {
+			s.t.Errorf("%s was answered with %q", name, s.input.String())
+		}
+		s.input.Reset()
+	}
 	// Neither a sequence broken by controls, nor one that comes byte by byte, gets past the check.
-	s.send(strings.Replace(kitty("a=T,f=100,t=f,i=3", []byte(pipe)), "\x1b_", "\x1b\x00\x1b\x7f\x01_", 1))
-	for _, b := range []byte(kitty("a=T,f=100,t=f,i=3", []byte(pipe)) + kitty("a=T,i=3,t=f,f=100", []byte("/dev/random"))) {
+	s.send(strings.Replace(kitty("a=T,f=100,t=f,i=3", []byte(refused[0])), "\x1b_", "\x1b\x00\x1b\x7f\x01_", 1))
+	for _, b := range []byte(kitty("a=T,f=100,t=f,i=3", []byte(refused[0])) + kitty("a=T,i=3,t=f,f=100", []byte(refused[1]))) {
 		s.send(string([]byte{b}))
 	}
 	long := kitty("a=T,f=100,t=f,i=3", bytes.Repeat([]byte("/"), 3000)) // several pieces

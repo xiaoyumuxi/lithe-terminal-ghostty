@@ -8,10 +8,18 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "json.h"
 #include "lithe_native_terminal.h"
 #include "viva.h"
 
 #define PROVIDER_ID "io.github.xiaoyumuxi.terminal-ghostty.ghostty"
+
+// The key that opens links and zooms.
+#ifdef __APPLE__
+#define PRIMARY VIVA_MODIFIER_META
+#else
+#define PRIMARY VIVA_MODIFIER_CONTROL
+#endif
 
 enum {
     PAD_X = 14, PAD_Y = 8,          // the margins the desktop's own terminal keeps
@@ -94,7 +102,7 @@ struct Session {
     uint64_t owner, generation;
     bool bound, settings;           // a terminal, or the page in the Settings window
 
-    void *config;                   // the page: what the desktop last said, a CFDictionary
+    JsonDoc config;                 // the page: what the desktop last said, and changes since
     int32_t (*update)(uint64_t, const uint8_t *, uint32_t);
     uint32_t help_open;
     bool lines_editing, lines_sync; // the number being typed, and whether the field must show the stored one
@@ -147,14 +155,20 @@ struct Session {
     bool link; GhosttyPointCoordinate link_from, link_to;                      // in the viewport
 };
 
+// platform.c
 int64_t clock_ns(void);
-bool grow(void *buffer, size_t *capacity, size_t need, size_t size);
+size_t temporary_directory(char *path, size_t size);                        // its length, 0 for none
+bool plain_file(const char *path);
+
+// look.c
 bool look_parse(Look *out, const uint8_t *json, uint32_t len);
 void look_default(Look *out);
 bool selection_matches(const uint8_t *json, uint32_t len);
 void emit_link(Session *s, bool uri, const char *text, size_t len);
 
 // session.c
+bool grow(void *buffer, size_t *capacity, size_t need, size_t size);
+uint32_t rune(const uint8_t *p, size_t left, uint32_t *out);                // the bytes of one UTF-8 character, 0 for an invalid one
 int32_t session_open(Session *s);
 void session_close(Session *s);
 int32_t session_configure(Session *s, const uint8_t *json, uint32_t len);
@@ -183,13 +197,13 @@ VivaStatus frame_declare(Session *s, VivaCtx ctx);
 bool bar_geometry(const Session *s, float width, float height, Box *thumb);
 int32_t frame_caret(Session *s, Box *out);
 
-// image.c, image.m
+// image.c, and image.m or png.c for the files
 void image_setup(void);
 void image_feed(Session *s, const uint8_t *data, size_t len);
 void image_tick(Session *s);
 void image_prepare(Session *s, VivaCtx ctx);
 
-// settings.m
+// settings.c
 VivaStatus settings_draw(Session *s, VivaCtx ctx);
 int32_t settings_configure(Session *s, const uint8_t *json, uint32_t len);
 void settings_close(Session *s);
