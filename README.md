@@ -82,18 +82,21 @@ LITHE_DIR=/path/to/Lithe-IDEA LITHE_REV=desktop-v0.8.39 tests/bench.sh \
 
 ## 构建和测试
 
-在 macOS 上构建三个系统的安装包。macOS 版需要 Xcode 命令行工具；Linux 和 Windows 版还需要 [Zig](https://ziglang.org) 0.17，它自带两者的编译器和系统库。
-脚本会下载固定版本的 libghostty-vt 并核对 SHA-256。官方没有提供 Linux 的成品库，脚本第一次会从源码编译它。
+插件实现位于 `src/*.zig`，以 `ReleaseSafe` 编译。`abi/` 中的 C 头文件描述 Lithe 和 Viva 的二进制接口，`tests/probe.c` 是独立的宿主探针，不是插件实现。macOS 通过系统框架解码 PNG，Linux 和 Windows 使用 libghostty-vt 随附的 Wuffs。
+
+只需一台 macOS 机器，安装 Xcode 命令行工具和 [Zig 0.17.1](https://ziglang.org/download/)。`zig build release` 调用 `scripts/build.sh`，下载并校验固定版本的 libghostty-vt，首次构建时从源码编译 Linux 版。输出在 `dist/`，包括 macOS 通用包、Linux x64（glibc 2.28+）和 Windows x64 包。GitHub Actions 使用一个 macOS runner 构建并保存 ZIP，不自动发布。交叉编译不代替目标系统上的运行测试。
 
 ```sh
-scripts/build.sh                                      # 构建三个安装包到 dist/，并运行 macOS 版的探针测试
-scripts/build.sh darwin                               # 只构建一个：darwin、linux-x64 或 windows-x64
-tests/sanitize.sh                                     # 内存检查，以及 Intel 版本（需要 Rosetta）
+zig build release                                     # 三个平台，包含 macOS 原生探针
+zig build test                                        # Zig 单元测试
+zig build release -- darwin                           # 只构建一个，也可用 scripts/build.sh darwin
+tests/sanitize.sh                                     # LLVM 22：Zig ASan、C 探针 ASan/UBSan 和 Intel 探针（Apple 芯片需 Rosetta）
 LITHE_DIR=/path/to/Lithe-IDEA tests/desktop.sh        # 用 Lithe 的加载器和 Viva 绘制，核对图片像素并截图
 LITHE_DIR=/path/to/Lithe-IDEA LITHE_REV=desktop-v0.8.39 tests/install.sh   # 真实 Core 安装，跑 zsh 和 vim
 ```
 
 后两项在本仓库的 `.cache` 里用 Lithe 源码的临时副本运行，不修改 Lithe 检出。`tests/install.sh` 和 `tests/bench.sh` 只能在 macOS 上运行。
+如果开发环境重设了 `TMPDIR`，请用 `TMPDIR="$(getconf DARWIN_USER_TEMP_DIR)" LITHE_DIR=/path/to/Lithe-IDEA tests/desktop.sh` 运行 macOS 测试。Kitty 临时图片必须位于系统指定的用户临时目录。
 
 在 Linux 和 Windows 上测试时，把 `dist/` 里的探针和安装包复制过去：
 
