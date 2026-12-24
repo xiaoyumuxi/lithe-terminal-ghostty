@@ -1,5 +1,12 @@
 // Loads the finished library as the desktop does, with a scripted stream and a canvas that only counts.
+#ifdef _WIN32
+#include <windows.h>
+#define dlopen(path, how) ((void *)LoadLibraryA(path))
+#define dlsym(lib, name) ((void *)GetProcAddress((HMODULE)(lib), name))
+#define dlerror() "it does not load"
+#else
 #include <dlfcn.h>
+#endif
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,6 +16,11 @@
 #include "viva.h"
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "probe:%d: %s\n", __LINE__, #expr); exit(1); } } while (0)
+#ifdef __APPLE__
+#define PRIMARY VIVA_MODIFIER_META
+#else
+#define PRIMARY VIVA_MODIFIER_CONTROL
+#endif
 #define SEND(text) (memcpy(incoming, text, incoming_len = sizeof(text) - 1), pump_all())
 
 typedef int32_t (*Bind)(void *, const LitheTerminalHostV1 *, uint32_t, LitheTerminalPluginV1 *);
@@ -259,8 +271,8 @@ int main(int argc, char **argv) {
     expect("\x03");
     CHECK(key(0, VIVA_MODIFIER_ALT, "b"));
     expect("\x1b" "b");
-    CHECK(key(VIVA_KEYCODE_LEFT, VIVA_MODIFIER_META, ""));
-    expect("\x01");
+    CHECK(key(VIVA_KEYCODE_LEFT, VIVA_MODIFIER_META, "") == (PRIMARY == VIVA_MODIFIER_META));
+    expect(PRIMARY == VIVA_MODIFIER_META ? "\x01" : "");
     CHECK(key(VIVA_KEYCODE_UP, 0, ""));
     expect("\x1b[A");
     SEND("\x1b[?1h");
@@ -336,14 +348,14 @@ int main(int argc, char **argv) {
     CHECK(!strcmp(copied(), "alp\nsee"));
     render();
     events[0] = 0;
-    pointer(VIVA_POINTER_MOVE, VIVA_MODIFIER_META, 0, 6, 1);
-    pointer(VIVA_POINTER_DOWN, VIVA_MODIFIER_META, 1, 6, 1);
+    pointer(VIVA_POINTER_MOVE, PRIMARY, 0, 6, 1);
+    pointer(VIVA_POINTER_DOWN, PRIMARY, 1, 6, 1);
     CHECK(strstr(events, "openLink") && strstr(events, "example.com") && !strstr(events, "a.\""));
     events[0] = 0;
-    pointer(VIVA_POINTER_DOWN, VIVA_MODIFIER_META, 1, 1, 2);
+    pointer(VIVA_POINTER_DOWN, PRIMARY, 1, 1, 2);
     CHECK(strstr(events, "osc.example"));
     events[0] = 0;
-    pointer(VIVA_POINTER_DOWN, VIVA_MODIFIER_META, 1, 14, 2);
+    pointer(VIVA_POINTER_DOWN, PRIMARY, 1, 14, 2);
     CHECK(strstr(events, "openTextLink") && strstr(events, "main.go:12"));
 
     // Mouse reports, and Shift around them.
@@ -359,7 +371,7 @@ int main(int argc, char **argv) {
     CHECK(wheel(0, 44));
     expect("\x1bOB\x1bOB");
     SEND("\x1b[?1049l");
-    CHECK(!wheel(VIVA_MODIFIER_META, 22));
+    CHECK(!wheel(PRIMARY, 22));
 
     // History, scrolled and with input returning to its end.
     for (int i = 0; i < 100; i++) SEND("line\r\n");
@@ -470,7 +482,7 @@ int main(int argc, char **argv) {
         "{\"title\":\"终端\",\"badge\":\"Ghostty\",\"colors\":{\"text\":[1,2,3,255]},\"labels\":{\"fontHelp\":\"?\",\"optionAsMetaHelp\":\"?\"},"
             "\"font\":{\"family\":\"Gone\",\"size\":13,\"weight\":450,\"lineSpacing\":1.2,\"ligatures\":true},\"fontsLoaded\":true,\"fontFamilies\":[\"\",\"Gone\",\"Menlo\"],"
             "\"fontPage\":1,\"fontPages\":3,\"fontMissingLabel\":\"Gone (missing)\",\"shellsLoaded\":true,\"shells\":[{\"path\":\"/bin/zsh\",\"label\":\"zsh\"}],"
-            "\"shell\":\"/gone\",\"optionAsMetaOffered\":true,\"behavior\":{\"disableWordWrap\":true},"
+            "\"shell\":\"/gone\",\"optionAsMetaOffered\":true,\"ctrlVOffered\":true,\"behavior\":{\"disableWordWrap\":true},"
             "\"scrollback\":{\"value\":10000,\"min\":100,\"max\":50000,\"default\":10000,\"step\":1000},\"cursor\":{\"shape\":\"bar\",\"thickness\":\"\"}}",
     };
     for (uint32_t c = 0; c < 3; c++) {

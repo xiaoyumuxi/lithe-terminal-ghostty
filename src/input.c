@@ -63,9 +63,9 @@ static bool key_input(Session *s, uint32_t code, uint32_t mods, VivaStr text, Vi
     bool release = action == GHOSTTY_KEY_ACTION_RELEASE;
     if (release && !(flags & GHOSTTY_KITTY_KEY_REPORT_EVENTS)) return false;
     if (mods & VIVA_MODIFIER_META && !flags) {
-        // What macOS terminals send for the line editing keys. The desktop owns the other chords.
+        // The desktop and the system own these chords, but for the line editing keys of macOS terminals.
         const uint8_t line = code == VIVA_KEYCODE_LEFT ? 0x01 : code == VIVA_KEYCODE_RIGHT ? 0x05 : code == VIVA_KEYCODE_BACKSPACE ? 0x15 : 0;
-        return line && mods == VIVA_MODIFIER_META && session_input(s, &line, 1);
+        return PRIMARY == VIVA_MODIFIER_META && line && mods == VIVA_MODIFIER_META && session_input(s, &line, 1);
     }
     GhosttyKey key = named_key(code);
     uint32_t plain = 0;
@@ -351,7 +351,7 @@ static bool hover_link(Session *s, uint32_t kind, Cell at, uint32_t mods, bool b
         bool uri = false;
         size_t len = 0;
         GhosttySelection range;
-        char *text = link_at(s, ref, mods & VIVA_MODIFIER_META, &uri, &len, &range);
+        char *text = link_at(s, ref, mods & PRIMARY, &uri, &len, &range);
         s->link = text &&
             ghostty_terminal_point_from_grid_ref(s->term, &range.start, GHOSTTY_POINT_TAG_VIEWPORT, &s->link_from) == GHOSTTY_SUCCESS &&
             ghostty_terminal_point_from_grid_ref(s->term, &range.end, GHOSTTY_POINT_TAG_VIEWPORT, &s->link_to) == GHOSTTY_SUCCESS;
@@ -501,7 +501,7 @@ int32_t VIVA_CALL on_pointer(uint64_t owner, uint64_t generation, const VivaPoin
     changed |= hover_link(s, e->kind, at, e->modifiers, s->bar_hover || s->dragging);
     bool handled = false;
     GhosttyGridRef ref;
-    if (e->kind == VIVA_POINTER_DOWN && e->button == VIVA_POINTER_BUTTON_PRIMARY && e->modifiers & VIVA_MODIFIER_META && ref_at(s, at, &ref)) {
+    if (e->kind == VIVA_POINTER_DOWN && e->button == VIVA_POINTER_BUTTON_PRIMARY && e->modifiers & PRIMARY && ref_at(s, at, &ref)) {
         bool uri = false;
         size_t len = 0;
         GhosttySelection range;
@@ -538,7 +538,7 @@ int32_t VIVA_CALL on_scroll(uint64_t owner, uint64_t generation, const VivaScrol
             mouse_report(s, GHOSTTY_MOUSE_ACTION_PRESS, x < 0 ? GHOSTTY_MOUSE_BUTTON_SIX : GHOSTTY_MOUSE_BUTTON_SEVEN, e->modifiers, at);
         return 1;
     }
-    if (e->modifiers & VIVA_MODIFIER_META && !(e->modifiers & VIVA_MODIFIER_SHIFT)) return 0; // the desktop zooms
+    if (e->modifiers & PRIMARY && !(e->modifiers & VIVA_MODIFIER_SHIFT)) return 0; // the desktop zooms
     float delta = e->delta_y;
     if (e->pages != 0 && delta != 0) delta = copysignf(fmaxf(1, floorf(fabsf(e->pages) * s->view.height * 7 / 8 / h)) * h, delta);
     int lines = steps(&s->wheel_y, delta, h, precise);

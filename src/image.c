@@ -1,10 +1,9 @@
 // Pictures of the Kitty graphics protocol: where they go, and their pixels in the desktop.
 #include "session.h"
 
-#include <limits.h>
 #include <math.h>
-#include <sys/stat.h>
-#include <zlib.h>
+
+#include "png.h"
 
 enum {
     MAX_RAW = 15 << 20,             // Viva takes 16 MiB for one picture
@@ -20,7 +19,7 @@ static void put32(uint8_t *p, uint32_t v) {
 static uint8_t *chunk(uint8_t *at, const char *type, size_t len) { // the data is in place already
     put32(at, (uint32_t)len);
     memcpy(at + 4, type, 4);
-    put32(at + 8 + len, (uint32_t)crc32(0, at + 4, (uInt)len + 4));
+    put32(at + 8 + len, png_crc(at + 4, len + 4));
     return at + 12 + len;
 }
 
@@ -64,13 +63,13 @@ static uint8_t *encode(const uint8_t *pixels, uint32_t w, uint32_t h, uint32_t n
     uint8_t *data = at + 8, *p = data;
     *p++ = 0x78;
     *p++ = 0x01;
-    uLong sum = adler32(0, NULL, 0);
+    uint32_t sum = 1;
     size_t left = raw, room = 0;
     for (uint32_t y = 0; y < rows; y++) {
         line[0] = 0;
         if (factor == 1) memcpy(line + 1, pixels + (size_t)y * w * n, stride - 1);
         else shrink_row(line + 1, pixels, w, h, y * factor, n, factor);
-        sum = adler32(sum, line, (uInt)stride);
+        sum = png_adler(sum, line, stride);
         for (size_t from = 0; from < stride;) {
             if (!room) {
                 room = left < 65535 ? left : 65535;
@@ -88,7 +87,7 @@ static uint8_t *encode(const uint8_t *pixels, uint32_t w, uint32_t h, uint32_t n
             room -= part;
         }
     }
-    put32(p, (uint32_t)sum);
+    put32(p, sum);
     at = chunk(at, "IDAT", (size_t)(p + 4 - data));
     at = chunk(at, "IEND", 0);
     free(line);
@@ -149,10 +148,16 @@ static const Picture *picture(Session *s, VivaCtx ctx, GhosttyKittyGraphics stor
     return &s->pictures[s->picture_count++];
 }
 
-static int order(const void *a, const void *b) {
-    const Placement *l = a, *r = b;
-    if (l->layer != r->layer) return l->layer < r->layer ? -1 : 1;
-    return l->z < r->z ? -1 : l->z > r->z;
+static bool above(const Placement *a, const Placement *b) { return a->layer != b->layer ? a->layer > b->layer : a->z > b->z; }
+
+// By layer, then z; equals stay in place. They come nearly sorted, and there are few.
+static void sort(Placement *p, uint32_t count) {
+    for (uint32_t i = 1; i < count; i++) {
+        Placement moving = p[i];
+        uint32_t to = i;
+        for (; to && above(&p[to - 1], &moving); to--) p[to] = p[to - 1];
+        p[to] = moving;
+    }
 }
 
 #define GET(what, field) (ghostty_render_state_image_get(s->images, GHOSTTY_RENDER_STATE_IMAGE_DATA_##what, &(field)) == GHOSTTY_SUCCESS)
@@ -212,7 +217,7 @@ void image_prepare(Session *s, VivaCtx ctx) {
             if (read_placement(s, &p) && !join(f, &p)) f->placements[f->placement_count++] = p;
         }
     }
-    if (f->placement_count > 1) mergesort(f->placements, f->placement_count, sizeof *f->placements, order); // keeps equals in place
+    sort(f->placements, f->placement_count);
     uint32_t kept = 0;
     float ux = s->cell_px_w ? s->look.cell_w / s->cell_px_w : 1, uy = s->cell_px_h ? s->look.cell_h / s->cell_px_h : 1;
     Box grid = {PAD_X, PAD_Y, f->cols * s->look.cell_w, f->row_count * s->look.cell_h};
@@ -251,8 +256,8 @@ void image_prepare(Session *s, VivaCtx ctx) {
 // The library opens the file a program names and reads until its end, on the thread that draws the
 // desktop. A pipe or a device could stop everything there, so only plain files may pass. A command
 // that names a file is held until it is complete; all else goes straight through.
-static bool plain_file(const uint8_t *text, size_t len) {
-    char path[PATH_MAX];
+static bool names_plain_file(const uint8_t *text, size_t len) {
+    char path[4096];
     size_t n = 0;
     uint32_t bits = 0, have = 0;
     while (len && text[len - 1] == '=') len--;
@@ -267,8 +272,7 @@ static bool plain_file(const uint8_t *text, size_t len) {
         if (n == sizeof path - 1 || !(path[n++] = (char)(bits >> have))) return false;
     }
     path[n] = 0;
-    struct stat info;
-    return n && !stat(path, &info) && S_ISREG(info.st_mode) && info.st_size <= IMAGE_STORAGE;
+    return n && plain_file(path);
 }
 
 static bool names_file(const char *control, size_t len, bool *parts) {
@@ -286,7 +290,7 @@ static void command_end(Session *s) {
     bool parts = false;
     if (c->state == COMMAND_CONTROL || c->state == COMMAND_FILE) {
         size_t control = c->state == COMMAND_FILE ? c->control : c->count;
-        if (c->state == COMMAND_FILE && (names_file((char *)c->data + 3, control - 3, &parts), parts || !plain_file(c->data + control + 1, c->count - control - 1))) {
+        if (c->state == COMMAND_FILE && (names_file((char *)c->data + 3, control - 3, &parts), parts || !names_plain_file(c->data + control + 1, c->count - control - 1))) {
             memcpy(c->data + control + 1, "Lw==", 4); // a directory, which the library turns down with an answer
             c->count = control + 5;
         }

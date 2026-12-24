@@ -36,7 +36,9 @@ func TestBench(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	report := func(name string, value float64) { fmt.Printf("RESULT|%s|%s|%.4f\n", os.Getenv("BENCH_NAME"), name, value) }
+	report := func(name string, value float64) {
+		fmt.Printf("RESULT|%s|%s|%.4f\n", os.Getenv("BENCH_NAME"), name, value)
+	}
 	ms := func(d time.Duration) float64 { return float64(d) / 1e6 }
 	data, err := os.ReadFile(filepath.Join(root, "plugin.json"))
 	check(err)
